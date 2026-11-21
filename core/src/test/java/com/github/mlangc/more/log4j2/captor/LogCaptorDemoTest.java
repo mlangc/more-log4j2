@@ -104,6 +104,10 @@ public class LogCaptorDemoTest {
         assertThat(service1Captor.getDebugLogs())
                 .isEqualTo(service1Captor.getLogs())
                 .containsExactly("Captured");
+
+        service1Captor.resetLogLevel();
+        Service1.LOG.debug("Not captured");
+        assertThat(service1Captor.getDebugLogs()).doesNotContain("Not captured");
     }
 
     @Test
