@@ -47,6 +47,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.time.Duration;
 import java.util.Formatter;
 import java.util.List;
 import java.util.Locale;
@@ -380,11 +381,80 @@ class ThrottlingFilterTest {
         ThrottlingFilter.Implementation implementation;
 
         @Test
-        void shouldBehaveProperlyInTrivialExample() {
+        void shouldBehaveInTrivialExample() {
             var throttler = implementation.newThrottler(1, 1, () -> 0);
             assertThat(throttler.throttle()).isFalse();
             assertThat(throttler.throttle()).isTrue();
         }
+
+        @Test
+        void shouldBehaveInSimpleExample() {
+            var ticks = new MutableLong();
+            var intervalNanos = 1_000_000;
+            var throttler = implementation.newThrottler(intervalNanos, 1, ticks::longValue);
+
+            assertThat(throttler.throttle()).isFalse();
+            assertThat(throttler.throttle()).isTrue();
+
+            ticks.add(intervalNanos / 2);
+            assertThat(throttler.throttle()).isTrue();
+
+            ticks.add(intervalNanos / 2);
+            assertThat(throttler.throttle()).isFalse();
+            assertThat(throttler.throttle()).isTrue();
+        }
+
+        @Test
+        void shouldBehaveWithTypicalSettings() {
+            var ticks = new MutableLong();
+            var intervalNanos = 1_000_000_000;
+            var maxEvents = 250_000;
+            var throttler = implementation.newThrottler(intervalNanos, maxEvents, ticks::longValue);
+
+            ticks.add(intervalNanos / 2);
+            for (int i = 0; i < maxEvents; i++) {
+                assertThat(throttler.throttle()).isFalse();
+            }
+
+            ticks.add(intervalNanos / 4);
+            assertThat(throttler.throttle()).isTrue();
+            assertThat(throttler.throttle()).isTrue();
+
+            ticks.add(intervalNanos / 4);
+            for (int i = 0; i < maxEvents; i++) {
+                assertThat(throttler.throttle()).isFalse();
+                ticks.increment();
+            }
+
+            assertThat(throttler.throttle()).isTrue();
+            ticks.setValue(2 * intervalNanos);
+            assertThat(throttler.throttle()).isFalse();
+        }
+
+        @Test
+        void shouldBehaveWithWithEventsVeryFarApart() {
+            var ticks = new MutableLong();
+            var maxEvents = 1000;
+            var intervalNanos = 1;
+            var throttler = implementation.newThrottler(intervalNanos, maxEvents, ticks::longValue);
+
+            for (int i = 0; i < maxEvents; i++) {
+                assertThat(throttler.throttle()).isFalse();
+            }
+
+            assertThat(throttler.throttle()).isTrue();
+
+            ticks.add(TimeUnit.DAYS.toNanos(365 * 2));
+
+            for (int i = 0; i < maxEvents; i++) {
+                assertThat(throttler.throttle()).isFalse();
+            }
+
+            assertThat(throttler.throttle()).isTrue();
+            ticks.increment();
+            assertThat(throttler.throttle()).isFalse();
+        }
+
 
         @ParameterizedTest
         @CsvSource({"1,1,1,SATURATE","1,1,1,ALTERNATE","8,1,1,SATURATE", "8,1,1,ALTERNATE", "16,1,5_000,SATURATE", "16,1,5_000,ALTERNATE"})
@@ -519,5 +589,19 @@ class ThrottlingFilterTest {
         op.run();
         long toNanos = System.nanoTime();
         return countTouchedIntervals(intervalNanos, fromNanos, toNanos);
+    }
+
+    public static void main(String[] ignore) {
+        record Arg(Duration interval, long maxEvents) { }
+        List<Arg> args = List.of(
+                new Arg(Duration.ofNanos(1), 1_000),
+                new Arg(Duration.ofMillis(1), 1000),
+                new Arg(Duration.ofMillis(1), 1_000_000),
+                new Arg(Duration.ofSeconds(1), 1_000_000),
+                new Arg(Duration.ofNanos(1), 100));
+        for (var arg : args) {
+            var wrapAroundYears = ThrottlingFilter.MyCasThrottler.calcIntervalWrapAroundYears(arg.interval.toNanos(), arg.maxEvents);
+            System.out.printf("d=%s, maxEvents=%s, wrapAroundYears=%s%n", arg.interval, arg.maxEvents, wrapAroundYears);
+        }
     }
 }

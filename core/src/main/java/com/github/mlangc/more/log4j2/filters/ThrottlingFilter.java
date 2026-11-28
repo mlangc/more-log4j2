@@ -33,10 +33,14 @@ import org.apache.logging.log4j.core.util.NanoClock;
 import org.apache.logging.log4j.message.Message;
 import org.apache.logging.log4j.util.PerformanceSensitive;
 
+import java.math.BigInteger;
 import java.time.Duration;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+
+import static java.lang.Long.numberOfLeadingZeros;
+
 
 @Plugin(name = "ThrottlingFilter", category = Node.CATEGORY, elementType = Filter.ELEMENT_TYPE, printObject = true)
 @PerformanceSensitive("allocation")
@@ -52,7 +56,16 @@ public class ThrottlingFilter extends AbstractFilter {
         super(onMatch, onMismatch);
 
         this.level = level;
-        this.throttler = new BestEffortThrottler(intervalNanos, maxEvents, nanoClock);
+
+        Throttler throttlerToUse;
+        try {
+            throttlerToUse = new MyCasThrottler(intervalNanos, maxEvents, nanoClock);
+        } catch (ThrottlerSettingsNotSupported e) {
+            getStatusLogger().warn("Falling back to synchronized throttler", e);
+            throttlerToUse = new SynchronizingThrottler(intervalNanos, maxEvents, nanoClock);
+        }
+
+        this.throttler = throttlerToUse;
     }
 
     @Override
@@ -203,7 +216,7 @@ public class ThrottlingFilter extends AbstractFilter {
     }
 
     enum Implementation {
-        LIGHT_SYNCHRONIZED, BEST_EFFORT, SYNCHRONIZED, CAS;
+        MY_CAS, LIGHT_SYNCHRONIZED, BEST_EFFORT, SYNCHRONIZED, CAS;
 
         Throttler newThrottler(long intervalNanos, long maxEvents, NanoClock nanoClock) {
             return switch (this) {
@@ -211,6 +224,7 @@ public class ThrottlingFilter extends AbstractFilter {
                 case SYNCHRONIZED -> new SynchronizingThrottler(intervalNanos, maxEvents, nanoClock);
                 case CAS -> new CasThrottler(intervalNanos, maxEvents, nanoClock);
                 case LIGHT_SYNCHRONIZED -> new LightSynchronizingThrottler(intervalNanos, maxEvents, nanoClock);
+                case MY_CAS -> new MyCasThrottler(intervalNanos, maxEvents, nanoClock);
             };
         }
     }
@@ -367,6 +381,75 @@ public class ThrottlingFilter extends AbstractFilter {
         }
     }
 
+    static class ThrottlerSettingsNotSupported extends RuntimeException {
+        private ThrottlerSettingsNotSupported(String message) {
+            super(message, null, true, false);
+        }
+    }
+
+    static class MyCasThrottler extends Throttler {
+        private final AtomicLong state = new AtomicLong();
+        private final long originNanos;
+        private final int eventBits;
+
+        MyCasThrottler(long intervalNanos, long maxEvents, NanoClock nanoClock) {
+            super(intervalNanos, maxEvents, nanoClock);
+
+            if (numberOfLeadingZeros(maxEvents) < 2) {
+                throw new ThrottlerSettingsNotSupported("maxEvents=" + maxEvents + " is too large");
+            }
+
+            double wrapAroundYears = calcIntervalWrapAroundYears(intervalNanos, maxEvents);
+            if (wrapAroundYears < 1) {
+                throw new ThrottlerSettingsNotSupported(
+                        "intervalNanos=" + intervalNanos + ",maxEvents=" + maxEvents + " would wrap around after " + wrapAroundYears + " years");
+
+            }
+
+            this.originNanos = startOfPreviousInterval();
+            this.eventBits = calcEventBits(maxEvents);
+        }
+
+        private static int calcEventBits(long maxEvents) {
+            return Long.SIZE - numberOfLeadingZeros(maxEvents);
+        }
+
+        @Override
+        boolean throttle() {
+            while (true) {
+                var currentState = state.getOpaque();
+                var eventMask = (1L << eventBits) - 1;
+                var currentEvents = currentState & eventMask;
+                var currentInterval = currentState >>> eventBits;
+
+                var intervalMask = (1L << (Long.SIZE - eventBits)) - 1;
+                var actualInterval = ((nanoClock.nanoTime() - originNanos) / intervalNanos) & intervalMask;
+
+                if (currentInterval == actualInterval) {
+                    if (currentEvents < maxEvents) {
+                        var newState = currentState + 1;
+                        if (state.weakCompareAndSetPlain(currentState, newState)) {
+                            return false;
+                        }
+                    } else {
+                        return true;
+                    }
+                } else {
+                    var newState = (actualInterval << eventBits) | 1;
+                    if (state.weakCompareAndSetPlain(currentState, newState)) {
+                        return false;
+                    }
+                }
+            }
+        }
+
+        static double calcIntervalWrapAroundYears(long intervalNanos, long maxEvents) {
+            var eventBits = calcEventBits(maxEvents);
+            var intervalBits = Long.SIZE - eventBits;
+            return BigInteger.ONE.shiftLeft(intervalBits + 1).multiply(BigInteger.valueOf(intervalNanos)).doubleValue() / 1e9 / 3600 / 24 / 365;
+        }
+    }
+
     /**
      * Lock-free throttler without the rollover race of {@link BestEffortThrottler}: the index of the current interval
      * and the number of events counted in it are packed into a single {@code long}, so that switching to a new interval
@@ -387,7 +470,7 @@ public class ThrottlingFilter extends AbstractFilter {
         CasThrottler(long intervalNanos, long maxEvents, NanoClock nanoClock) {
             super(intervalNanos, maxEvents, nanoClock);
             this.originNanos = startOfPreviousInterval();
-            this.countBits = 64 - Long.numberOfLeadingZeros(maxEvents);
+            this.countBits = 64 - numberOfLeadingZeros(maxEvents);
             this.countMask = (1L << countBits) - 1;
             this.state = new AtomicLong(0); // interval 0, no events
         }

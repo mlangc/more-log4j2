@@ -32,7 +32,7 @@ public class JmhMain {
         new Runner(new OptionsBuilder()
                 .resultFormat(ResultFormatType.JSON)
                 .include(Pattern.quote(ThrottlingFilterThrottlerBenchmark.class.getSimpleName()))
-                .threads(1)
+                .threads(2)
                 //.addProfiler("jfr")
                 .build()).run();
     }
