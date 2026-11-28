@@ -8,7 +8,6 @@ import org.apache.logging.log4j.core.util.NanoClock;
 import java.util.List;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 
@@ -17,51 +16,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 public class ThrottlingFilterBlackboxRaceExperiment {
     private static final Logger LOG = LogManager.getLogger(ThrottlingFilterBlackboxRaceExperiment.class);
 
-    @SuppressWarnings("jol")
-    final static class ThreadWithLastResultNanos extends Thread {
-        static final AtomicInteger threadIds = new AtomicInteger();
-
-        long lastResultNanos;
-
-        ThreadWithLastResultNanos(Runnable r) {
-            super(r, "throttling-filter-experiment-thread-" + threadIds.getAndIncrement());
-            setDaemon(true);
-        }
-    }
-
-    static class ZeroShiftedMemorizingNanoClock implements NanoClock {
-        final long startNanos = System.nanoTime();
-
-        @Override
-        public long nanoTime() {
-            var res = nanoTimeNoMemo();
-
-            if (Thread.currentThread() instanceof ThreadWithLastResultNanos threadWithLastResultNanos) {
-                threadWithLastResultNanos.lastResultNanos = res;
-            }
-
-            return res;
-        }
-
-        public long lastResultNanos() {
-            if (Thread.currentThread() instanceof ThreadWithLastResultNanos threadWithLastResultNanos) {
-                return threadWithLastResultNanos.lastResultNanos;
-            } else {
-                throw new UnsupportedOperationException();
-            }
-        }
-
-        long nanoTimeNoMemo() {
-            return System.nanoTime() - startNanos;
-        }
-    }
-
     public static void main(String[] args) throws ExecutionException, InterruptedException, TimeoutException {
         LOG.printf(Level.INFO, "Warmup round:");
-        runRaceExperiment(1, 100, 1, 50, LoadPattern.ALTERNATE, ThrottlingMode.SYNCHRONIZED, "  ");
-        runRaceExperiment(1, 1000, 2, 200, LoadPattern.ALTERNATE, ThrottlingMode.SYNCHRONIZED, "  ");
-        runRaceExperiment(1, 1000, 4, 200, LoadPattern.SATURATE, ThrottlingMode.BEST_EFFORT, "  ");
-        runRaceExperiment(1, 1000, 4, 200, LoadPattern.ALTERNATE, ThrottlingMode.CAS, "  ");
+        runRaceExperiment(1, 100, 1, 50, ThrottlingFilterTest.LoadPattern.ALTERNATE, ThrottlingMode.SYNCHRONIZED, "  ");
+        runRaceExperiment(1, 1000, 2, 200, ThrottlingFilterTest.LoadPattern.ALTERNATE, ThrottlingMode.SYNCHRONIZED, "  ");
+        runRaceExperiment(1, 1000, 4, 200, ThrottlingFilterTest.LoadPattern.SATURATE, ThrottlingMode.BEST_EFFORT, "  ");
+        runRaceExperiment(1, 1000, 4, 200, ThrottlingFilterTest.LoadPattern.ALTERNATE, ThrottlingMode.CAS, "  ");
 
         LOG.printf(Level.INFO, "=============");
 
@@ -70,7 +30,7 @@ public class ThrottlingFilterBlackboxRaceExperiment {
         for (var numThreads : List.of(4, 16, 100)) {
             for (var maxEvents : List.of(10, 1000)) {
                 LOG.printf(Level.INFO, "Using %3d threads and %6d events and %4d intervals of %4dms each:", numThreads, maxEvents, numIntervals, intervalMs);
-                for (var loadPattern : List.of(LoadPattern.SATURATE, LoadPattern.ALTERNATE)) {
+                for (var loadPattern : List.of(ThrottlingFilterTest.LoadPattern.SATURATE, ThrottlingFilterTest.LoadPattern.ALTERNATE)) {
                     for (var throttlingMode : ThrottlingMode.values()) {
                         LOG.printf(Level.INFO, "    loadPattern=%s, throttlingMode=%s:", loadPattern, throttlingMode);
                         runRaceExperiment(intervalMs, maxEvents, numThreads, numIntervals, loadPattern, throttlingMode, "      ");
@@ -78,10 +38,6 @@ public class ThrottlingFilterBlackboxRaceExperiment {
                 }
             }
         }
-    }
-
-    enum LoadPattern {
-        ALTERNATE, SATURATE;
     }
 
     enum ThrottlingMode {
@@ -96,10 +52,10 @@ public class ThrottlingFilterBlackboxRaceExperiment {
         }
     }
 
-    static void runRaceExperiment(int intervalMs, long maxEvents, int numThreads, int numIntervals, LoadPattern loadPattern, ThrottlingMode throttlingMode, String prefix) throws InterruptedException, ExecutionException, TimeoutException {
-        var executor = Executors.newFixedThreadPool(numThreads, ThreadWithLastResultNanos::new);
+    static void runRaceExperiment(int intervalMs, long maxEvents, int numThreads, int numIntervals, ThrottlingFilterTest.LoadPattern loadPattern, ThrottlingMode throttlingMode, String prefix) throws InterruptedException, ExecutionException, TimeoutException {
+        var executor = Executors.newFixedThreadPool(numThreads, ThrottlingFilterTest.ZeroShiftedMemorizingNanoClock.ThreadWithLastResultNanos::new);
         try {
-            var nanoClock = new ZeroShiftedMemorizingNanoClock();
+            var nanoClock = new ThrottlingFilterTest.ZeroShiftedMemorizingNanoClock();
             var intervalNs = TimeUnit.MILLISECONDS.toNanos(intervalMs);
             var throttler = throttlingMode.newThrottler(intervalNs, maxEvents, nanoClock);
             var warmupIntervals = 3;
@@ -112,7 +68,7 @@ public class ThrottlingFilterBlackboxRaceExperiment {
                 var eventsPerInterval = new long[numIntervals + warmupIntervals];
 
                 while (!stop.get()) {
-                    if (loadPattern == LoadPattern.ALTERNATE) {
+                    if (loadPattern == ThrottlingFilterTest.LoadPattern.ALTERNATE) {
                         var t = nanoClock.nanoTimeNoMemo();
                         var intervalIdx = t / intervalNs;
 
@@ -186,10 +142,10 @@ public class ThrottlingFilterBlackboxRaceExperiment {
                     }
                 }
 
-                var effIntervals = loadPattern == LoadPattern.SATURATE ? numIntervals : numIntervals / 2;
-                var effEvents = loadPattern == LoadPattern.SATURATE ? totalEvents : eventsFromHotIntervals;
+                var effIntervals = loadPattern == ThrottlingFilterTest.LoadPattern.SATURATE ? numIntervals : numIntervals / 2;
+                var effEvents = loadPattern == ThrottlingFilterTest.LoadPattern.SATURATE ? totalEvents : eventsFromHotIntervals;
                 var surplusEvents = Math.max(0, effEvents - (effIntervals * maxEvents));
-                var effUnderflow = loadPattern == LoadPattern.SATURATE ? totalUnderflow : underflowFromHotIntervals;
+                var effUnderflow = loadPattern == ThrottlingFilterTest.LoadPattern.SATURATE ? totalUnderflow : underflowFromHotIntervals;
 
                 LOG.printf(Level.INFO, "%stotalEvents  : %10d", prefix, totalEvents);
                 LOG.printf(Level.INFO, "%snumViolations: %10d / %7.3f%%", prefix, numViolations, 100.0 * numViolations / effIntervals);

@@ -201,6 +201,18 @@ public class ThrottlingFilter extends AbstractFilter {
         }
     }
 
+    enum Implementation {
+        BEST_EFFORT, SYNCHRONIZED, CAS;
+
+        Throttler newThrottler(long intervalNanos, long maxEvents, NanoClock nanoClock) {
+            return switch (this) {
+                case BEST_EFFORT -> new BestEffortThrottler(intervalNanos, maxEvents, nanoClock);
+                case SYNCHRONIZED -> new SynchronizingThrottler(intervalNanos, maxEvents, nanoClock);
+                case CAS -> new CasThrottler(intervalNanos, maxEvents, nanoClock);
+            };
+        }
+    }
+
     static class BestEffortThrottler extends Throttler {
         final AtomicLong startTicks;
         final AtomicLong eventCounter = new AtomicLong();
