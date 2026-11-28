@@ -35,6 +35,7 @@ import org.apache.logging.log4j.util.PerformanceSensitive;
 
 import java.time.Duration;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
 @Plugin(name = "ThrottlingFilter", category = Node.CATEGORY, elementType = Filter.ELEMENT_TYPE, printObject = true)
@@ -202,13 +203,14 @@ public class ThrottlingFilter extends AbstractFilter {
     }
 
     enum Implementation {
-        BEST_EFFORT, SYNCHRONIZED, CAS;
+        LIGHT_SYNCHRONIZED, BEST_EFFORT, SYNCHRONIZED, CAS;
 
         Throttler newThrottler(long intervalNanos, long maxEvents, NanoClock nanoClock) {
             return switch (this) {
                 case BEST_EFFORT -> new BestEffortThrottler(intervalNanos, maxEvents, nanoClock);
                 case SYNCHRONIZED -> new SynchronizingThrottler(intervalNanos, maxEvents, nanoClock);
                 case CAS -> new CasThrottler(intervalNanos, maxEvents, nanoClock);
+                case LIGHT_SYNCHRONIZED -> new LightSynchronizingThrottler(intervalNanos, maxEvents, nanoClock);
             };
         }
     }
@@ -255,6 +257,73 @@ public class ThrottlingFilter extends AbstractFilter {
                     // allowing occasional extra logs is an acceptable trade-off for performance.
                     eventCounter.set(1);
                     return false;
+                }
+            }
+        }
+    }
+
+    static class LightSynchronizingThrottler extends Throttler {
+        final AtomicBoolean locked = new AtomicBoolean();
+        long startNanos;
+        long eventCounter;
+
+        LightSynchronizingThrottler(long intervalNanos, long maxEvents, NanoClock nanoClock) {
+            super(intervalNanos, maxEvents, nanoClock);
+
+            this.startNanos = startOfPreviousInterval();
+        }
+
+        @Override
+        boolean throttle() {
+            while (true) {
+                long t = nanoClock.nanoTime();
+
+                lock();
+                try {
+                    if (t < startNanos) {
+                        // This can happen if another thread manages to advance startNanos before this thread acquires the lock.
+                        continue;
+                    }
+
+                    if (t - startNanos < intervalNanos) {
+                        if (eventCounter >= maxEvents) {
+                            return true;
+                        }
+
+                        return ++eventCounter > maxEvents;
+                    } else {
+                        long intoNewIntervalNanos = (t - startNanos) % intervalNanos;
+                        startNanos = t - intoNewIntervalNanos;
+                        eventCounter = 1;
+                        return false;
+                    }
+                } finally {
+                    locked.setRelease(false);
+                }
+            }
+        }
+
+        private void lock() {
+            var maxTries = 3;
+            var initialSpins = 5;
+            var spins = initialSpins;
+            var tries = 0;
+            while (true) {
+                if (!locked.getOpaque() && locked.weakCompareAndSetAcquire(false, true)) {
+                    return;
+                }
+
+                tries++;
+                if (tries == maxTries) {
+                    tries = 0;
+                    spins = initialSpins;
+                    Thread.yield();
+                } else {
+                    for (int spin = 0; spin < spins; spin++) {
+                        Thread.onSpinWait();
+                    }
+
+                    spins *= 2;
                 }
             }
         }
