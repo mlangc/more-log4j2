@@ -22,7 +22,7 @@
 <Configuration status="WARN">
     <Appenders>
         <AsyncHttp name="AsyncHttp" url="${sys:wireMockHttpUrl}" maxBatchBytes="1">
-            <PatternLayout pattern="%msg"/>
+            <PatternLayout pattern="%msg" charset="UTF-8"/>
         </AsyncHttp>
     </Appenders>
     <Loggers>
