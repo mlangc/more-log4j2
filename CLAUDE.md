@@ -6,8 +6,8 @@
   being, your role is primarily that of a reviewer: report findings and wait for an explicit
   request before editing.
 - To experiment or try out changes, create a git worktree and work there freely.
-- Builds can modify tracked sources: the license plugin rewrites file headers during
-  `process-sources` (see below). Another reason to build in a worktree when in doubt.
+- Builds normally leave tracked sources untouched (see "License headers" below). Use a worktree
+  for experiments and for the first build of a new calendar year.
 
 ## Project Overview
 
@@ -57,8 +57,20 @@ mise exec java@21 -- ./mvnw -Dtest=AsyncHttpAppenderTest test -pl core -am
 mise exec java@27 -- ./mvnw -Dtest=AsyncHttpAppenderTest test -pl core -am
 ```
 
-License headers are added and updated automatically by every build (`update-file-header` is
-bound to `process-sources`), so don't write them by hand. To update them without a full
+**License headers** (`update-file-header`, bound to `process-sources`) are managed by the
+build, so don't write them by hand. The plugin only edits a file whose header differs from the
+generated one, so on a tree with correct headers a build modifies nothing. It rewrites:
+
+- files with a missing header (a foreign comment at the top is kept; ours is added above it),
+- a wrong copyright holder or edited license text,
+- the copyright year range (`canUpdateCopyright=true`). The end year is always the *current
+  calendar year*, not the file's mtime or git history, so the first build of a new year
+  changes the header of every file in every module to `2025 - <year>`. Expect that diff in
+  January.
+
+The plugin doesn't track which files you edited; it only compares each header with the generated
+one. If `git status` shows many modified files after a build, check the year first. (Verified
+against license-maven-plugin 2.7.1; re-check after upgrading.) To update headers without a full
 build: `./mvnw org.codehaus.mojo:license-maven-plugin:update-file-header`.
 
 ### Dependency updates
