@@ -24,8 +24,8 @@ import org.openjdk.jmh.annotations.*;
 
 import java.util.concurrent.TimeUnit;
 
-@Fork(1)
-@Warmup(iterations = 3, time = 100, timeUnit = TimeUnit.MILLISECONDS)
+@Fork(5)
+@Warmup(iterations = 5, time = 100, timeUnit = TimeUnit.MILLISECONDS)
 @Measurement(iterations = 5, time = 200, timeUnit = TimeUnit.MILLISECONDS)
 @BenchmarkMode(Mode.Throughput)
 @State(Scope.Benchmark)
@@ -50,7 +50,7 @@ public class ThrottlingFilterThrottlerBenchmark {
     @Param(value = {"1"})
     int intervalMs;
 
-    @Param(value = {"1", "10000"})
+    @Param(value = {"1", "10000", "50000"})
     int maxEvents;
 
     ThrottlingFilter.Throttler throttler;
