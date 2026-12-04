@@ -33,20 +33,18 @@ import org.apache.logging.log4j.core.util.NanoClock;
 import org.apache.logging.log4j.message.Message;
 import org.apache.logging.log4j.util.PerformanceSensitive;
 
+import java.math.BigInteger;
 import java.time.Duration;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
+import static java.lang.Long.numberOfLeadingZeros;
+
 @Plugin(name = "ThrottlingFilter", category = Node.CATEGORY, elementType = Filter.ELEMENT_TYPE, printObject = true)
 @PerformanceSensitive("allocation")
 public class ThrottlingFilter extends AbstractFilter {
+    private final Throttler throttler;
     private final Level level;
-    private final long intervalNanos;
-    private final long maxEvents;
-    private final NanoClock nanoClock;
-
-    private final AtomicLong startTicks;
-    private final AtomicLong eventCounter;
 
     ThrottlingFilter(Result onMatch, Result onMismatch, Level level, long intervalNanos, long maxEvents) {
         this(onMatch, onMismatch, level, intervalNanos, maxEvents, System::nanoTime);
@@ -55,23 +53,17 @@ public class ThrottlingFilter extends AbstractFilter {
     ThrottlingFilter(Result onMatch, Result onMismatch, Level level, long intervalNanos, long maxEvents, NanoClock nanoClock) {
         super(onMatch, onMismatch);
 
-        if (intervalNanos <= 0) {
-            throw new IllegalArgumentException("interval must be positive");
-        }
-
-        if (maxEvents <= 0) {
-            throw new IllegalArgumentException("maxEvents must be positive");
-        }
-
         this.level = level;
-        this.intervalNanos = intervalNanos;
-        this.maxEvents = maxEvents;
-        this.nanoClock = nanoClock;
-        this.eventCounter = new AtomicLong();
 
-        // Note: We could just initialize `startTicks` with `ticker.currentTicks()`, however, aligning intervals along multiples
-        // of `intervalNanos` makes the behaviour of the filter more predictable for tests.
-        this.startTicks = new AtomicLong(Math.floorDiv(nanoClock.nanoTime(), intervalNanos) * intervalNanos);
+        Throttler throttlerToUse;
+        try {
+            throttlerToUse = new CasThrottler(intervalNanos, maxEvents, nanoClock);
+        } catch (ThrottlerSettingsNotSupported e) {
+            getStatusLogger().info("Falling back to synchronized throttler", e);
+            throttlerToUse = new SynchronizingThrottler(intervalNanos, maxEvents, nanoClock);
+        }
+
+        this.throttler = throttlerToUse;
     }
 
     @Override
@@ -171,52 +163,191 @@ public class ThrottlingFilter extends AbstractFilter {
             return onMatch;
         }
 
-        // Note: `t` is read once, before the CAS loop. Correctness-wise either position is defensible:
-        // reading inside the loop gives a `t` slightly closer to when the log event's own timestamp will
-        // be captured (which happens after this method returns), but reading outside better reflects when
-        // the call was issued. Performance clearly favors reading once.
-        long t = nanoClock.nanoTime();
-        while (true) {
-            long t0 = startTicks.get();
-            if (t - t0 < intervalNanos) {
-                if (eventCounter.get() >= maxEvents) {
-                    return onMismatch;
-                }
-
-                return eventCounter.incrementAndGet() <= maxEvents ? onMatch : onMismatch;
-            }
-
-            long intoNewInterval = (t - t0) % intervalNanos;
-            long newStartTicks = t - intoNewInterval;
-            if (startTicks.compareAndSet(t0, newStartTicks)) {
-                // Note: This update is racy — another thread may increment eventCounter after the compareAndSet
-                // but before the set below. As a result, some events may not be counted, allowing a few extra
-                // logs through. Fixing this would require treating startTicks and eventCounter as
-                // a single atomic unit, e.g., with an AtomicReference<State> or a lock. Both alternatives have
-                // downsides: object churn or added overhead. Given the rarity and minor impact of this race,
-                // allowing occasional extra logs is an acceptable trade-off for performance.
-                eventCounter.set(1);
-                return onMatch;
-            }
-        }
+        return throttler.throttle() ? onMismatch : onMatch;
     }
 
     long intervalNanos() {
-        return intervalNanos;
+        return throttler.intervalNanos;
     }
 
     long maxEvents() {
-        return maxEvents;
+        return throttler.maxEvents;
     }
 
     @Override
     public String toString() {
         return "ThrottlingFilter{" +
                "level=" + level +
-               ", interval=" + Duration.ofNanos(intervalNanos) +
-               ", eventsPerInterval=" + maxEvents +
+               ", interval=" + Duration.ofNanos(throttler.intervalNanos) +
+               ", eventsPerInterval=" + throttler.maxEvents +
                ", onMatch=" + onMatch +
                ", onMismatch=" + onMismatch +
                '}';
+    }
+
+    abstract static class Throttler {
+        final long intervalNanos;
+        final long maxEvents;
+        final NanoClock nanoClock;
+
+        Throttler(long intervalNanos, long maxEvents, NanoClock nanoClock) {
+            if (intervalNanos <= 0) {
+                throw new IllegalArgumentException("interval must be positive");
+            }
+
+            if (maxEvents <= 0) {
+                throw new IllegalArgumentException("maxEvents must be positive");
+            }
+
+            this.intervalNanos = intervalNanos;
+            this.maxEvents = maxEvents;
+            this.nanoClock = nanoClock;
+        }
+
+        abstract boolean throttle();
+
+        long startOfCurrentInterval() {
+            // Note: Aligning intervals along multiples of `intervalNanos` makes the behaviour of the filter more predictable for tests.
+            return Math.floorDiv(nanoClock.nanoTime(), intervalNanos) * intervalNanos;
+        }
+    }
+
+    static class SynchronizingThrottler extends Throttler {
+        long startNanos;
+        long eventCounter;
+
+        SynchronizingThrottler(long intervalNanos, long maxEvents, NanoClock nanoClock) {
+            super(intervalNanos, maxEvents, nanoClock);
+
+            this.startNanos = startOfCurrentInterval();
+        }
+
+        @Override
+        boolean throttle() {
+            while (true) {
+                long t = nanoClock.nanoTime();
+
+                synchronized (this) {
+                    if (t < startNanos) {
+                        // This can happen if another thread manages to advance startNanos before this thread acquires the lock.
+                        continue;
+                    }
+
+                    if (t - startNanos < intervalNanos) {
+                        if (eventCounter >= maxEvents) {
+                            return true;
+                        }
+
+                        return ++eventCounter > maxEvents;
+                    } else {
+                        long intoNewIntervalNanos = (t - startNanos) % intervalNanos;
+                        startNanos = t - intoNewIntervalNanos;
+                        eventCounter = 1;
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+
+    static class ThrottlerSettingsNotSupported extends RuntimeException {
+        private ThrottlerSettingsNotSupported(String message) {
+            super(message, null, true, false);
+        }
+    }
+
+    /**
+     * Lock-free throttler without the rollover race of the legacy approach: the index of the current interval
+     * and the number of events counted in it are packed into a single {@code long}, so that switching to a new interval
+     * and resetting the counter happen in one CAS.
+     * <p>
+     * The low {@code eventBits} bits hold the counter (just enough bits to represent {@code maxEvents}), the remaining
+     * high bits hold the interval index, counted from {@code originNanos}. Settings for which the interval index could
+     * overflow these bits before {@code nanoTime} differences themselves overflow (after about 292 years) are rejected
+     * with {@link ThrottlerSettingsNotSupported}. The index therefore never wraps around, which allows deciding whether
+     * an event falls into the stored interval with a subtraction and a comparison; a division is only needed when moving
+     * to a new interval.
+     */
+    static class CasThrottler extends Throttler {
+        // Note: `state` is deliberately an AtomicLong instead of a field accessed through a VarHandle. Inlining it saved
+        // about 1% without contention, but under contention on x86 throughput dropped by up to 10x in many JMH forks,
+        // most likely because `state` then shares a cache line with the read-mostly fields of this object (false sharing,
+        // depending on where the object lands in memory). Padding `state` onto its own cache line (as the middle element
+        // of a long[]) showed no measurable gain over the AtomicLong.
+        private final AtomicLong state = new AtomicLong();
+        private final long originNanos;
+        private final int eventBits;
+        private final long divMagic;
+        private final int divMore;
+
+        CasThrottler(long intervalNanos, long maxEvents, NanoClock nanoClock) {
+            super(intervalNanos, maxEvents, nanoClock);
+
+            if (numberOfLeadingZeros(maxEvents) < 2) {
+                throw new ThrottlerSettingsNotSupported("maxEvents=" + maxEvents + " is too large");
+            }
+
+            var wrapAroundNanos = calcIntervalWrapAroundNanos(intervalNanos, maxEvents);
+            if (wrapAroundNanos.compareTo(BigInteger.valueOf(Long.MAX_VALUE)) <= 0) {
+                throw new ThrottlerSettingsNotSupported(
+                        "intervalNanos=" + intervalNanos + ",maxEvents=" + maxEvents + " would wrap around after " + wrapAroundNanos + "ns");
+            }
+
+            this.originNanos = startOfCurrentInterval();
+            this.eventBits = calcEventBits(maxEvents);
+
+            var magic = FastDivision.magicFor(intervalNanos);
+            this.divMagic = magic.magic();
+            this.divMore = magic.more();
+        }
+
+        private static int calcEventBits(long maxEvents) {
+            return Long.SIZE - numberOfLeadingZeros(maxEvents);
+        }
+
+        @Override
+        boolean throttle() {
+            var eventMask = (1L << eventBits) - 1;
+
+            while (true) {
+                long actualTime = nanoClock.nanoTime();
+                var storedState = state.getOpaque();
+                var storedEvents = storedState & eventMask;
+
+                var storedInterval = storedState >>> eventBits;
+                var storedIntervalStart = originNanos + storedInterval * intervalNanos;
+                var elapsedSinceStart = actualTime - storedIntervalStart;
+
+                if (elapsedSinceStart < 0) {
+                    // `actualTime` was read before another thread moved `state` to a later interval. Re-read the clock
+                    // instead of counting the event against that interval, so events are attributed to the interval
+                    // their clock reading falls into. This terminates because the clock is monotonic across threads.
+                    continue;
+                }
+
+                if (elapsedSinceStart < intervalNanos) {
+                    if (storedEvents < maxEvents) {
+                        var newState = storedState + 1;
+                        if (state.weakCompareAndSetPlain(storedState, newState)) {
+                            return false;
+                        }
+                    } else {
+                        return true;
+                    }
+                } else {
+                    var actualInterval = FastDivision.divide((actualTime - originNanos), divMagic, divMore);
+                    var newState = (actualInterval << eventBits) | 1;
+                    if (state.weakCompareAndSetPlain(storedState, newState)) {
+                        return false;
+                    }
+                }
+            }
+        }
+
+        static BigInteger calcIntervalWrapAroundNanos(long intervalNanos, long maxEvents) {
+            var eventBits = calcEventBits(maxEvents);
+            var intervalBits = Long.SIZE - eventBits;
+            return BigInteger.ONE.shiftLeft(intervalBits).multiply(BigInteger.valueOf(intervalNanos));
+        }
     }
 }
