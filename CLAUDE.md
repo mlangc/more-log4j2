@@ -73,6 +73,20 @@ one. If `git status` shows many modified files after a build, check the year fir
 against license-maven-plugin 2.7.1; re-check after upgrading.) To update headers without a full
 build: `./mvnw org.codehaus.mojo:license-maven-plugin:update-file-header`.
 
+### Bumping the project version
+
+The version is a literal in `parent/pom.xml` and in the `<parent>` blocks of the root
+`pom.xml`, `core/pom.xml` and `junit/pom.xml`. The root POM has no `<version>` of its own, so a
+plain `versions:set` from the root fails with "Project version is inherited from parent".
+Restrict it to `parent`; the plugin then updates the `<parent>` references in the other
+modules:
+
+```bash
+./mvnw versions:set -DnewVersion=<version> -DgenerateBackupPoms=false -pl parent -am
+```
+
+Check with `git diff` that only the four POMs changed, then run `./mvnw -B package`.
+
 ### Dependency updates
 
 All dependency and plugin versions live in `parent/pom.xml` `<properties>`.
