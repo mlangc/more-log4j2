@@ -17,9 +17,8 @@
  * limitations under the License.
  * #L%
  */
-package com.github.mlangc.more.log4j2.benchmarks;
+package com.github.mlangc.more.log4j2.appenders;
 
-import com.github.mlangc.more.log4j2.appenders.AsyncHttpAppender;
 import com.github.mlangc.more.log4j2.test.helpers.CountingAppender;
 import com.github.mlangc.more.log4j2.test.helpers.TestHelpers;
 import com.github.tomakehurst.wiremock.WireMockServer;

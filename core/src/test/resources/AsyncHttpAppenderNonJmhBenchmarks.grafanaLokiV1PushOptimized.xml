@@ -27,7 +27,7 @@
         <CountingAppender name="Count"/>
 
         <AsyncHttp name="AsyncHttp" url="https://logs-prod-012.grafana.net/loki/api/v1/push"
-                   batchCompletionListener="com.github.mlangc.more.log4j2.benchmarks.AsyncHttpAppenderNonJmhBenchmarks$BatchCompletionListener"
+                   batchCompletionListener="com.github.mlangc.more.log4j2.appenders.AsyncHttpAppenderNonJmhBenchmarks$BatchCompletionListener"
                    batchPrefix='{"streams": [' batchSeparator="," batchSuffix="]}"
                    maxBatchLogEvents="5000" maxBatchBytes="1000000"
                    contentEncoding="gzip"
@@ -41,7 +41,7 @@
         </AsyncHttp>
 
         <AsyncHttp name="Dynatrace" url="${env:DYNATRACE_API_V2_LOGS_INGEST}" contentEncoding="gzip"
-                   batchCompletionListener="com.github.mlangc.more.log4j2.benchmarks.AsyncHttpAppenderNonJmhBenchmarks$BatchCompletionListener"
+                   batchCompletionListener="com.github.mlangc.more.log4j2.appenders.AsyncHttpAppenderNonJmhBenchmarks$BatchCompletionListener"
                    maxBatchBytes="1000000" maxBatchLogEvents="50000" httpSuccessCodes="204" httpRetryCodes="429,503">
             <Property name="Authorization" value="Api-Token ${env:DYNATRACE_API_TOKEN}"/>
             <Property name="Content-Type" value="application/jsonl"/>

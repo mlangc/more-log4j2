@@ -18,9 +18,8 @@
  * #L%
  */
 
-package com.github.mlangc.more.log4j2.benchmarks;
+package com.github.mlangc.more.log4j2.filters;
 
-import com.github.mlangc.more.log4j2.filters.ThrottlingFilter;
 import com.github.mlangc.more.log4j2.test.helpers.CountingAppender;
 import com.github.mlangc.more.log4j2.test.helpers.TestHelpers;
 import org.apache.logging.log4j.Level;

@@ -45,6 +45,6 @@
             <AppenderRef ref="Console"/>
         </Root>
 
-        <Logger name="com.github.mlangc.more.log4j2.benchmarks.DebugLogsThrottlingBenchmark" level="trace"/>
+        <Logger name="com.github.mlangc.more.log4j2.filters.DebugLogsThrottlingBenchmark" level="trace"/>
     </Loggers>
 </Configuration>

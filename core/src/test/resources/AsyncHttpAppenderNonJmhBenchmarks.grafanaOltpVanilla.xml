@@ -25,7 +25,7 @@
     </Properties>
     <Appenders>
         <AsyncHttp name="Grafana" url="https://otlp-gateway-prod-eu-west-2.grafana.net/otlp/v1/logs"
-                   batchCompletionListener="com.github.mlangc.more.log4j2.benchmarks.AsyncHttpAppenderNonJmhBenchmarks$BatchCompletionListener"
+                   batchCompletionListener="com.github.mlangc.more.log4j2.appenders.AsyncHttpAppenderNonJmhBenchmarks$BatchCompletionListener"
                    batchPrefix='{"resourceLogs":[' batchSeparator="," batchSuffix="]}">
             <Property name="Authorization" value="Basic ${env:GRAFANA_TOKEN}"/>
             <Property name="Content-Type" value="application/json"/>

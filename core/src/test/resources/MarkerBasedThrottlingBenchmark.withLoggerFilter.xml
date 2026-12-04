@@ -31,7 +31,7 @@
             <BurstFilter rate="5" maxBurst="5"/>
         </Root>
 
-        <Logger name="com.github.mlangc.more.log4j2.benchmarks.MarkerBasedThrottlingBenchmark">
+        <Logger name="com.github.mlangc.more.log4j2.filters.MarkerBasedThrottlingBenchmark">
             <Filters>
                 <MarkerFilter marker="throttled" onMismatch="ACCEPT"/>
                 <BurstFilter rate="1" maxBurst="1"/>

@@ -213,9 +213,12 @@ Invariants to be aware of when reading or reviewing the code:
 - **AssertJ + `Configuration.getAppender()`**: the method's unconstrained generic return
   type (`<T extends Appender> T`) creates an ambiguous overload for AssertJ's `assertThat()`.
   Always cast explicitly: `assertThat((Appender) config.getAppender("name"))`.
-- **Benchmarks and demos** live under `core/src/test/java/.../benchmarks/` and
-  `.../demos/`. They are run manually, not as part of the test suite. JMH benchmarks start
-  from `JmhMain` (adjust its hard-coded `.include` pattern) or from their own `main`;
+- **Benchmarks and demos** are run manually, not as part of the test suite. Benchmarks
+  (`*Benchmark`, `*Benchmarks`) live in the test package of the code they measure (e.g.
+  `filters/`, `appenders/`), so they can use package-private API. Only `JmhMain` and the
+  cross-cutting `RandomInfoLogBaselineBenchmark` stay in `.../benchmarks/`; demos live in
+  `.../demos/`. JMH benchmarks start from `JmhMain` (adjust its hard-coded `.include`
+  pattern), from their own `main`, or via `scripts/run-jmh.sh`;
   `AsyncHttpAppenderNonJmhBenchmarks` and the demos are plain `main` programs. The ingest
   demos and the non-JMH benchmarks talk to real backends: their XML configs read
   credentials via `${env:...}` (e.g. `DATADOG_API_KEY`, `DYNATRACE_API_TOKEN`,

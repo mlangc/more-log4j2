@@ -17,9 +17,11 @@
  * limitations under the License.
  * #L%
  */
-package com.github.mlangc.more.log4j2.benchmarks;
+package com.github.mlangc.more.log4j2.filters;
 
 import org.apache.logging.log4j.Logger;
+import org.apache.logging.log4j.Marker;
+import org.apache.logging.log4j.MarkerManager;
 import org.apache.logging.log4j.core.LoggerContext;
 import org.apache.logging.log4j.core.config.Configurator;
 import org.openjdk.jmh.annotations.*;
@@ -32,7 +34,9 @@ import java.util.concurrent.TimeUnit;
 @Warmup(iterations = 3, time = 100, timeUnit = TimeUnit.MILLISECONDS)
 @Measurement(iterations = 5, time = 200, timeUnit = TimeUnit.MILLISECONDS)
 @BenchmarkMode(Mode.Throughput)
-public class DebugLogsThrottlingBenchmark {
+public class MarkerBasedThrottlingBenchmark {
+    static final Marker THROTTLED = MarkerManager.getMarker("throttled");
+
     @State(Scope.Thread)
     public static class BenchmarkState {
         private static final int NUM_BITS = 100_000;
@@ -40,16 +44,16 @@ public class DebugLogsThrottlingBenchmark {
         final LoggerContext context;
         final Logger log;
 
-        @Param({"0.1", "0.9"})
-        double debugFraction;
+        @Param({"0.1", "0.5", "0.9"})
+        double throttledFraction;
 
         int i;
 
-        final BitSet debugBits = new BitSet(NUM_BITS);
+        final BitSet throttledBits = new BitSet(NUM_BITS);
 
         BenchmarkState(String location) {
             this.context = Configurator.initialize(MarkerBasedThrottlingBenchmark.class.getSimpleName(), location);
-            this.log = context.getLogger(DebugLogsThrottlingBenchmark.class);
+            this.log = context.getLogger(MarkerBasedThrottlingBenchmark.class);
         }
 
         @Setup
@@ -57,7 +61,7 @@ public class DebugLogsThrottlingBenchmark {
             Random rng = new Random(0);
 
             for (int j = 0; j < NUM_BITS; j++) {
-                debugBits.set(j, rng.nextDouble() < debugFraction);
+                throttledBits.set(j, rng.nextDouble() < throttledFraction);
             }
         }
 
@@ -67,45 +71,46 @@ public class DebugLogsThrottlingBenchmark {
         }
 
         void nextLog() {
-            if (debugBits.get(i)) {
-                log.debug("debug");
+            if (throttledBits.get(i)) {
+                log.info(THROTTLED, "throttled");
             } else {
-                log.info("info");
+                log.info("not throttled");
             }
 
             if (++i == NUM_BITS) i = 0;
         }
     }
 
-    public static class DebugFirstBenchmarkState extends BenchmarkState {
-        public DebugFirstBenchmarkState() {
-            super("DebugLogsThrottlingBenchmark.debugFirst.xml");
+    public static class WithRoutingFilterState extends BenchmarkState {
+        public WithRoutingFilterState() {
+            super("MarkerBasedThrottlingBenchmark.withRoutingFilter.xml");
         }
     }
 
-    public static class InfoFirstBenchmarkState extends BenchmarkState {
-        public InfoFirstBenchmarkState() {
-            super("DebugLogsThrottlingBenchmark.infoFirst.xml");
+    public static class WithLoggerFilterState extends BenchmarkState {
+        public WithLoggerFilterState() {
+            super("MarkerBasedThrottlingBenchmark.withLoggerFilter.xml");
         }
     }
 
-    public static void main(String[] args) {
-        DebugFirstBenchmarkState state = new DebugFirstBenchmarkState();
-        state.debugFraction = 0.5;
-        state.setup();
-
-        while (true) {
-            state.nextLog();
+    public static class WithNoMarkerFirstRoutingFilterState extends BenchmarkState {
+        public WithNoMarkerFirstRoutingFilterState() {
+            super("MarkerBasedThrottlingBenchmark.withNoMarkerFirstRoutingFilter.xml");
         }
     }
 
     @Benchmark
-    public void debugFirst(DebugFirstBenchmarkState state) {
+    public void withGlobalRoutingFilter(WithRoutingFilterState state) {
         state.nextLog();
     }
 
     @Benchmark
-    public void infoFirst(InfoFirstBenchmarkState state) {
+    public void withMarkerFirstGlobalRoutingFilter(WithNoMarkerFirstRoutingFilterState state) {
+        state.nextLog();
+    }
+
+    @Benchmark
+    public void withLoggerFilter(WithLoggerFilterState state) {
         state.nextLog();
     }
 }

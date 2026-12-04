@@ -17,7 +17,7 @@
  * limitations under the License.
  * #L%
  */
-package com.github.mlangc.more.log4j2.benchmarks;
+package com.github.mlangc.more.log4j2.filters;
 
 import org.apache.logging.log4j.Logger;
 import org.apache.logging.log4j.core.LoggerContext;
