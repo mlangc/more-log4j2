@@ -310,7 +310,7 @@ public class ThrottlingFilter extends AbstractFilter {
             var eventMask = (1L << eventBits) - 1;
 
             while (true) {
-                long actualTime = nanoClock.nanoTime();
+                var actualTime = nanoClock.nanoTime();
                 var storedState = state.getOpaque();
                 var storedEvents = storedState & eventMask;
 
