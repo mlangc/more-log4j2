@@ -310,6 +310,11 @@ public class ThrottlingFilter extends AbstractFilter {
             var eventMask = (1L << eventBits) - 1;
 
             while (true) {
+                // Reading the clock on every iteration, not just once before the loop, is deliberate: after a failed
+                // CAS, the time spent in `nanoTime()` acts as a backoff that reduces contention on `state`. Hoisting
+                // the call out of the loop makes threads retry immediately; under contention this cost 17-54%
+                // throughput in ThrottlingFilterThrottlerBenchmark (Apple M4 and AMD EPYC). `Thread.onSpinWait()`
+                // is no substitute: on AArch64 it compiles to nothing unless -XX:OnSpinWaitInst is set.
                 var actualTime = nanoClock.nanoTime();
                 var storedState = state.getOpaque();
                 var storedEvents = storedState & eventMask;
